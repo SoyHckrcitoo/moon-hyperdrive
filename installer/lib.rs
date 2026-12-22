@@ -217,6 +217,17 @@ fn poly(hdc: Hdc, pts: &[(i32,i32)], fill: Option<u32>, border: Option<u32>, wid
 }
 fn blend(c: (u8,u8,u8), bg: (u8,u8,u8), t: f32) -> u32 { lerp(bg, c, t.clamp(0.0,1.0)) }
 fn ease(t: f32) -> f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(3) }
+// Animación estilo Apple: entrada suave escalonada (fade + subida) con
+// easing largo tipo cubic-bezier(.22,1,.36,1), sin adornos.
+fn apple_ease(t: f32) -> f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(4) }
+fn entrance(app: &App, delay_ms: u64) -> (f32, i32) {
+    let now = unsafe { GetTickCount64() };
+    let el = now.saturating_sub(app.start_ms) as f32;
+    let t = apple_ease(((el - delay_ms as f32) / 700.0).clamp(0.0, 1.0));
+    (t, ((1.0 - t) * 18.0).round() as i32)
+}
+fn fade(c: (u8,u8,u8), a: f32) -> u32 { blend(c, (0,0,0), a) }
+fn shift(r: Rect, dy: i32) -> Rect { Rect{top:r.top+dy, bottom:r.bottom+dy, ..r} }
 
 pub struct Layout { s: f32, x: i32, w: i32, features_top: i32, feature_row: i32, feature_cols: usize,
     selector_top: i32, options: Vec<Rect>, info_y: i32, buttons: Vec<Rect> }
@@ -248,9 +259,9 @@ fn layout(app: &App, w: i32, h: i32) -> Layout {
 }
 
 
-// Diseño sobrio a propósito: negro, texto, una línea, un botón blanco.
-// Sin degradados, sin luna, sin estrellas, sin brillos. Solo se anima el
-// hover (fundido de color) y la barra de progreso.
+// Diseño sobrio OLED con animaciones estilo Apple: entrada escalonada
+// fade+subida con easing largo, hover que escala ligeramente el botón,
+// selector con radio que crece y progreso suave. Sin degradados ni adornos.
 fn paint(app: &App, hwnd: Hwnd) {
     unsafe {
         let mut ps: PaintStruct = std::mem::zeroed();
@@ -269,59 +280,72 @@ fn paint(app: &App, hwnd: Hwnd) {
         let ac = rgb(a.0,a.1,a.2);
         let ink = rgb(237,237,237); let mut_c = rgb(150,150,150); let line_c = rgb(38,38,38);
 
-        // Cabecera: título y dos líneas. Nada más.
-        text(hdc, &app.title, Rect{left:x,top:sc(30.0),right:x+cw,bottom:sc(68.0)}, sc(28.0).max(20), 700, ink, 0x0020|0x8000);
-        text(hdc, &app.subtitle, Rect{left:x,top:sc(72.0),right:x+cw,bottom:sc(118.0)}, sc(14.0).max(11), 400, mut_c, 0x0010);
-        line(hdc, x, sc(126.0), x+cw, sc(126.0), line_c, 1);
+        // Cabecera con entrada escalonada estilo Apple.
+        let (a0, d0) = entrance(app, 0);
+        let (a1, d1) = entrance(app, 90);
+        text(hdc, &app.title, shift(Rect{left:x,top:sc(30.0),right:x+cw,bottom:sc(68.0)}, d0), sc(28.0).max(20), 700, fade((237,237,237), a0), 0x0020|0x8000);
+        text(hdc, &app.subtitle, shift(Rect{left:x,top:sc(72.0),right:x+cw,bottom:sc(118.0)}, d1), sc(14.0).max(11), 400, fade((150,150,150), a1), 0x0010);
+        let (a_line, _) = entrance(app, 160);
+        let lw = (cw as f32 * a_line) as i32;
+        if lw > 0 { line(hdc, x, sc(126.0), x+lw, sc(126.0), line_c, 1); }
 
         // Qué trae: lista plana con guion, sin números ni tarjetas.
         for (i, f) in app.features.iter().enumerate() {
             let col = i % lay.feature_cols; let row = i / lay.feature_cols;
             let fw = cw / lay.feature_cols as i32;
             let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row;
-            text(hdc, "—", Rect{left:fx,top:fy,right:fx+sc(20.0),bottom:fy+sc(22.0)}, sc(13.0).max(10), 400, mut_c, 0);
-            text(hdc, f, Rect{left:fx+sc(22.0),top:fy,right:fx+fw-sc(12.0),bottom:fy+lay.feature_row}, sc(13.5).max(11), 400, rgb(205,205,205), 0x0010);
+            let (fa, fd) = entrance(app, 220 + i as u64 * 70);
+            text(hdc, "—", shift(Rect{left:fx,top:fy,right:fx+sc(20.0),bottom:fy+sc(22.0)}, fd), sc(13.0).max(10), 400, fade((150,150,150), fa), 0);
+            text(hdc, f, shift(Rect{left:fx+sc(22.0),top:fy,right:fx+fw-sc(12.0),bottom:fy+lay.feature_row}, fd), sc(13.5).max(11), 400, fade((205,205,205), fa), 0x0010);
         }
 
         // Selector: filas planas, borde fino, radio simple.
-        text(hdc, &app.selector_label, Rect{left:x,top:lay.selector_top-sc(28.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sc(14.0).max(12), 700, ink, 0x0020|0x8000);
+        let (sa, sd) = entrance(app, 520);
+        text(hdc, &app.selector_label, shift(Rect{left:x,top:lay.selector_top-sc(28.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sd), sc(14.0).max(12), 700, fade((237,237,237), sa), 0x0020|0x8000);
         for (i, opt) in app.options.iter().enumerate() {
-            let r = lay.options[i];
+            let (oa, od) = entrance(app, 580 + i as u64 * 70);
+            let r = shift(lay.options[i], od);
             let hov = app.hover_anim.get(8+i).copied().unwrap_or(0.0);
             let sel = app.selected == i;
-            let bg = blend((24,24,24),(0,0,0), if sel {1.0} else {hov});
-            fill_round(hdc, r, sc(6.0), bg, Some(if sel { rgb(90,90,90) } else { line_c }));
+            let bg = blend((24,24,24),(0,0,0), (if sel {1.0} else {hov}) * oa);
+            fill_round(hdc, r, sc(6.0), bg, Some(fade(if sel {(90,90,90)} else {(38,38,38)}, oa)));
             circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, sc(7.0), rgb(0,0,0));
             // aro del radio
             unsafe { let pen = CreatePen(0,1, if sel {ac} else {rgb(90,90,90)}); let op = SelectObject(hdc, pen);
                 let br = GetStockObject(5); let ob = SelectObject(hdc, br);
                 Ellipse(hdc, r.left+sc(13.0), (r.top+r.bottom)/2-sc(7.0), r.left+sc(27.0), (r.top+r.bottom)/2+sc(7.0));
                 SelectObject(hdc, op); SelectObject(hdc, ob); DeleteObject(pen); }
-            if sel { circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, sc(3.0), ac); }
-            text(hdc, opt, Rect{left:r.left+sc(38.0),top:r.top,right:r.right-sc(10.0),bottom:r.bottom}, sc(13.5).max(11), if sel {600} else {400}, ink, 0x0004|0x0020|0x8000);
+            if sel { let rr = (sc(3.0) as f32 * (0.6 + 0.4*oa)).round() as i32; circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, rr.max(1), fade(a, oa)); }
+            text(hdc, opt, Rect{left:r.left+sc(38.0),top:r.top,right:r.right-sc(10.0),bottom:r.bottom}, sc(13.5).max(11), if sel {600} else {400}, fade((237,237,237), oa), 0x0004|0x0020|0x8000);
         }
         if !app.info_line.is_empty() {
-            text(hdc, &app.info_line, Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(22.0)}, sc(12.0).max(10), 400, mut_c, 0x0020|0x8000);
+            let (ia, idy) = entrance(app, 900);
+            text(hdc, &app.info_line, shift(Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(22.0)}, idy), sc(12.0).max(10), 400, fade((150,150,150), ia), 0x0020|0x8000);
         }
 
         // Botones: blanco sólido el principal, resto con borde. Sin degradado.
         for (i, btn) in app.buttons.iter().enumerate() {
             let hov = app.hover_anim.get(i).copied().unwrap_or(0.0);
-            let mut r = lay.buttons[i];
+            let (ba, bd) = entrance(app, 980 + i as u64 * 80);
+            let mut r = shift(lay.buttons[i], bd);
+            // Hover estilo Apple: escala muy ligera y suave.
+            let grow = (hov * sc(2.0) as f32).round() as i32;
+            r.left -= grow; r.right += grow; r.top -= grow/2; r.bottom += grow/2;
             if app.pressed == Some(btn.id) { r.top += 1; r.bottom += 1; }
+            let _ = ba;
             match btn.kind {
                 BtnKind::Primary => {
-                    let c = blend((255,255,255),(215,215,215),hov);
+                    let c = fade((255,255,255), ba * (0.85 + 0.15*hov));
                     fill_round(hdc, r, sc(6.0), c, None);
                     text(hdc, &btn.label, r, sc(15.0).max(12), 700, rgb(0,0,0), 0x0001|0x0004|0x0020|0x8000);
                 }
                 BtnKind::Secondary => {
-                    fill_round(hdc, r, sc(6.0), blend((24,24,24),(0,0,0),hov), Some(rgb(56,56,56)));
-                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, ink, 0x0001|0x0004|0x0020|0x8000);
+                    fill_round(hdc, r, sc(6.0), blend((24,24,24),(0,0,0),hov*ba), Some(fade((56,56,56), ba)));
+                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, fade((237,237,237), ba), 0x0001|0x0004|0x0020|0x8000);
                 }
                 BtnKind::Danger => {
-                    fill_round(hdc, r, sc(6.0), blend((36,14,14),(0,0,0),hov), Some(rgb(90,40,40)));
-                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, rgb(240,170,170), 0x0001|0x0004|0x0020|0x8000);
+                    fill_round(hdc, r, sc(6.0), blend((36,14,14),(0,0,0),hov*ba), Some(fade((90,40,40), ba)));
+                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, fade((240,170,170), ba), 0x0001|0x0004|0x0020|0x8000);
                 }
                 BtnKind::Ghost => {
                     text(hdc, &btn.label, r, sc(13.5).max(11), 400, blend((255,255,255),(150,150,150),hov), 0x0001|0x0004|0x0020|0x8000);
@@ -374,10 +398,10 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
                 for i in 0..16 {
                     let target = match app.hover { Some(id) if id < 1000 && app.buttons.get(i).map(|b| b.id) == Some(id) => 1.0,
                         Some(id) if id >= 1000 && i == 8 + (id - 1000) => 1.0, _ => 0.0 };
-                    app.hover_anim[i] += (target - app.hover_anim[i]) * 0.28;
+                    app.hover_anim[i] += (target - app.hover_anim[i]) * 0.16;
                 }
                 let goal = app.progress.max(0) as f32;
-                app.shown_progress += (goal - app.shown_progress) * 0.18;
+                app.shown_progress += (goal - app.shown_progress) * 0.10;
                 if (goal - app.shown_progress).abs() < 0.4 { app.shown_progress = goal; }
                 if dirty { InvalidateRect(hwnd, std::ptr::null(), 0); }
                 0 }
@@ -445,7 +469,7 @@ pub fn run(mut app: App, window_title: &str, width: i32, height: i32) {
         let x = work.left + ((work.right - work.left) - ww) / 2;
         let y = work.top + ((work.bottom - work.top) - hh) / 2;
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(window_title).as_ptr(), style, x, y, ww, hh, null_mut(), null_mut(), inst, null_mut());
-        app.hwnd = hwnd; app.start_ms = GetTickCount64(); SetTimer(hwnd, 1, 33, 0);
+        app.hwnd = hwnd; app.start_ms = GetTickCount64(); SetTimer(hwnd, 1, 16, 0);
         let boxed = Box::into_raw(Box::new(app));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, boxed as isize);
         ShowWindow(hwnd, 5); UpdateWindow(hwnd);
