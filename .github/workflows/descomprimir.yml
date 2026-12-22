@@ -1,0 +1,27 @@
+name: Descomprimir
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  descomprimir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extraer el contenido
+        run: |
+          unzip -o repo-moon-hyperdrive.zip -d _extraido
+          rm repo-moon-hyperdrive.zip
+          rm -rf _extraido/.git _extraido/*/.git _extraido/__MACOSX
+          shopt -s dotglob nullglob
+          entradas=(_extraido/*)
+          if [ "${#entradas[@]}" -eq 1 ] && [ -d "${entradas[0]}" ] && [ "$(basename "${entradas[0]}")" != "docs" ]; then
+            cp -a "${entradas[0]}"/. .
+          else
+            cp -a _extraido/. .
+          fi
+          rm -rf _extraido
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Sube el contenido del proyecto"
+          git push
