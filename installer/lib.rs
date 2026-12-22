@@ -226,12 +226,12 @@ fn layout(app: &App, w: i32, h: i32) -> Layout {
     let margin = ((w as f32 * 0.055) as i32).clamp(18, 64);
     let cw = (w - margin * 2).min(1040);
     let x = (w - cw) / 2;
-    let features_top = sc(172.0);
+    let features_top = sc(142.0);
     let cols = if cw > 700 { 2 } else { 1 };
     let rows = (app.features.len() + cols - 1) / cols.max(1);
-    let feature_row = sc(36.0);
+    let feature_row = sc(30.0);
     let selector_top = features_top + rows as i32 * feature_row + sc(34.0);
-    let oh = sc(40.0); let gap = sc(6.0);
+    let oh = sc(38.0); let gap = sc(6.0);
     let mut options = vec![];
     for i in 0..app.options.len() { let top = selector_top + i as i32 * (oh + gap);
         options.push(Rect{left:x, top, right:x+cw, bottom:top+oh}); }
@@ -239,7 +239,7 @@ fn layout(app: &App, w: i32, h: i32) -> Layout {
     let mut by = info_y + sc(30.0);
     let mut buttons = vec![];
     for (i, _) in app.buttons.iter().enumerate() {
-        let bh = sc(if i == 0 { 56.0 } else if i == 1 { 47.0 } else { 36.0 });
+        let bh = sc(if i == 0 { 48.0 } else if i == 1 { 42.0 } else { 32.0 });
         let (bx, bw) = if i >= 2 { (x + cw/2 - sc(150.0), sc(300.0)) } else { (x, cw) };
         buttons.push(Rect{left:bx, top:by, right:bx+bw, bottom:by+bh});
         by += bh + sc(10.0);
@@ -247,50 +247,10 @@ fn layout(app: &App, w: i32, h: i32) -> Layout {
     Layout { s, x, w: cw, features_top, feature_row, feature_cols: cols, selector_top, options, info_y, buttons }
 }
 
-fn graphic(app: &App, hdc: Hdc, x: i32, y: i32, w: i32, h: i32, t: f32, now: u64) {
-    let a = app.theme.accent_a; let b = app.theme.accent_b;
-    let ac = rgb(a.0,a.1,a.2); let bc = rgb(b.0,b.1,b.2);
-    // luna pequeña, identidad Moon, sin ocupar la cabecera
-    let mx = x + w - 34; let my = y + 30;
-    circle(hdc, mx, my, 17, rgb(255,240,198)); circle(hdc, mx+8, my-6, 15, rgb(0,0,0));
-    if app.theme.variant == 0 {
-        // carretera en perspectiva + silueta baja de hiperdeportivo (dibujo propio)
-        let horizon = y + h - 58;
-        for i in 0..7 { let yy = horizon + i*i*2; let off = ((now/28) as i32 + i*17) % 46;
-            line(hdc, x+8, yy, x+w-8, yy, blend(a,(0,0,0),0.16), 1); let _=off; }
-        line(hdc, x+26, y+h, x+w/2-26, horizon, blend(a,(0,0,0),0.55), 2);
-        line(hdc, x+w-10, y+h, x+w/2+42, horizon, blend(b,(0,0,0),0.55), 2);
-        let lift = ((now as f32/420.0).sin()*2.0) as i32;
-        let cy = y + h - 66 + lift;
-        let car = [(x+14,cy+34),(x+34,cy+18),(x+82,cy+10),(x+118,cy-16),(x+168,cy-18),(x+206,cy+8),(x+w-18,cy+20),(x+w-12,cy+36),(x+w-52,cy+38),(x+58,cy+38)];
-        poly(hdc, &car, Some(rgb(12,10,24)), Some(ac), 2);
-        line(hdc, x+118, cy-14, x+132, cy+12, bc, 2); line(hdc, x+166, cy-16, x+178, cy+12, bc, 2);
-        for wx in [x+58, x+w-58] { circle(hdc, wx, cy+38, 17, rgb(5,5,10)); circle(hdc, wx, cy+38, 17, rgb(5,5,10));
-            // llanta: aro con radios girando
-            for k in 0..3 { let ang = now as f32/180.0 + k as f32*2.094;
-                line(hdc, wx, cy+38, wx+(ang.cos()*12.0) as i32, cy+38+(ang.sin()*12.0) as i32, ac, 2); } }
-        for i in 0..4 { let yy = cy - 4 + i*13; let len = 34 + ((now/16 + i as u64*23) % 44) as i32;
-            line(hdc, x+2, yy, x+2+len, yy, blend(b,(0,0,0),0.75), 2); }
-    } else {
-        // bloques isométricos + gráfica FPS viva
-        let bob = ((now as f32/520.0).sin()*4.0) as i32;
-        let cube = |cx: i32, cy: i32, s: i32, c: (u8,u8,u8)| {
-            poly(hdc, &[(cx,cy-s),(cx+s,cy-s/2),(cx,cy),(cx-s,cy-s/2)], Some(blend(c,(0,0,0),0.55)), Some(rgb(c.0,c.1,c.2)), 1);
-            poly(hdc, &[(cx-s,cy-s/2),(cx,cy),(cx,cy+s),(cx-s,cy+s/2)], Some(blend(c,(0,0,0),0.28)), Some(rgb(c.0,c.1,c.2)), 1);
-            poly(hdc, &[(cx+s,cy-s/2),(cx,cy),(cx,cy+s),(cx+s,cy+s/2)], Some(blend(c,(0,0,0),0.40)), Some(rgb(c.0,c.1,c.2)), 1);
-        };
-        cube(x+62, y+76+bob, 42, a); cube(x+132, y+52-bob, 30, b); cube(x+178, y+92+bob/2, 24, a);
-        let gy = y + h - 18;
-        line(hdc, x+8, gy, x+w-8, gy, rgb(52,58,72), 1);
-        let mut prev: Option<(i32,i32)> = None;
-        for i in 0..28 { let px = x+10 + i*(w-20)/27;
-            let v = ((now as f32/300.0 + i as f32*0.55).sin()*0.5+0.5)*34.0 + ((i*37)%13) as f32;
-            let py = gy - 8 - (v*t) as i32;
-            if let Some((qx,qy)) = prev { line(hdc, qx,qy,px,py, ac, 2); } prev = Some((px,py)); }
-        text(hdc, "FPS", Rect{left:x+8,top:gy-58,right:x+70,bottom:gy-38}, 13, 800, bc, 0);
-    }
-}
 
+// Diseño sobrio a propósito: negro, texto, una línea, un botón blanco.
+// Sin degradados, sin luna, sin estrellas, sin brillos. Solo se anima el
+// hover (fundido de color) y la barra de progreso.
 fn paint(app: &App, hwnd: Hwnd) {
     unsafe {
         let mut ps: PaintStruct = std::mem::zeroed();
@@ -301,94 +261,86 @@ fn paint(app: &App, hwnd: Hwnd) {
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old_bmp = SelectObject(mem, bmp);
         let hdc = mem;
-        fill_rect(hdc, client, rgb(0,0,0)); // OLED puro
-        let now = GetTickCount64();
-        let intro = ease((now.saturating_sub(app.start_ms)) as f32 / 620.0);
+        fill_rect(hdc, client, rgb(0,0,0));
         let lay = layout(app, w, h);
         let s = lay.s; let sc = |v: f32| (v*s).round() as i32;
         let (x, cw) = (lay.x, lay.w);
-        let a = app.theme.accent_a; let b = app.theme.accent_b;
+        let a = app.theme.accent_a;
         let ac = rgb(a.0,a.1,a.2);
-        // estrellas discretas titilando
-        for i in 0..26u64 { let sx = ((i*173+61) % (w.max(2) as u64)) as i32; let sy = ((i*97+23) % 190) as i32;
-            let tw = 0.25 + 0.55*((now/700 + i) % 2) as f32;
-            circle(hdc, sx, sy, 1, blend((190,190,220),(0,0,0),tw*intro)); }
-        let rise = ((1.0-intro)*16.0*s) as i32;
-        // cabecera editorial: eyebrow, título, regla de acento animada
-        text(hdc, "SOYHCKRCITOO  ·  INSTALADOR", Rect{left:x,top:sc(26.0)+rise,right:x+cw,bottom:sc(48.0)+rise}, sc(12.0).max(10), 700, blend(a,(0,0,0),0.85), 0);
-        let title_w = if cw > 620 { cw - sc(300.0) } else { cw };
-        text(hdc, &app.title, Rect{left:x,top:sc(48.0)+rise,right:x+title_w,bottom:sc(102.0)+rise}, sc(43.0).max(26), 800, rgb(255,255,255), 0x0020|0x8000);
-        fill_rect(hdc, Rect{left:x,top:sc(106.0)+rise,right:x+((cw as f32*0.16*intro) as i32),bottom:sc(109.0)+rise}, ac);
-        text(hdc, &app.subtitle, Rect{left:x,top:sc(116.0)+rise,right:x+title_w,bottom:sc(166.0)+rise}, sc(16.0).max(12), 400, rgb(198,196,214), 0x0010);
-        if cw > 620 { graphic(app, hdc, x+cw-sc(282.0), sc(34.0)+rise, sc(282.0), sc(132.0), intro, now); }
-        // características numeradas, sin tarjetas genéricas
+        let ink = rgb(237,237,237); let mut_c = rgb(150,150,150); let line_c = rgb(38,38,38);
+
+        // Cabecera: título y dos líneas. Nada más.
+        text(hdc, &app.title, Rect{left:x,top:sc(30.0),right:x+cw,bottom:sc(68.0)}, sc(28.0).max(20), 700, ink, 0x0020|0x8000);
+        text(hdc, &app.subtitle, Rect{left:x,top:sc(72.0),right:x+cw,bottom:sc(118.0)}, sc(14.0).max(11), 400, mut_c, 0x0010);
+        line(hdc, x, sc(126.0), x+cw, sc(126.0), line_c, 1);
+
+        // Qué trae: lista plana con guion, sin números ni tarjetas.
         for (i, f) in app.features.iter().enumerate() {
             let col = i % lay.feature_cols; let row = i / lay.feature_cols;
             let fw = cw / lay.feature_cols as i32;
-            let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row + ((1.0-ease(intro*1.4 - i as f32*0.08))*10.0*s) as i32;
-            text(hdc, &format!("{:02}", i+1), Rect{left:fx,top:fy,right:fx+sc(34.0),bottom:fy+sc(24.0)}, sc(13.0).max(10), 800, ac, 0);
-            text(hdc, f, Rect{left:fx+sc(38.0),top:fy,right:fx+fw-sc(14.0),bottom:fy+lay.feature_row}, sc(15.0).max(11), 400, rgb(232,230,240), 0x0010);
-            line(hdc, fx, fy+lay.feature_row-sc(7.0), fx+fw-sc(18.0), fy+lay.feature_row-sc(7.0), rgb(34,34,46), 1);
+            let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row;
+            text(hdc, "—", Rect{left:fx,top:fy,right:fx+sc(20.0),bottom:fy+sc(22.0)}, sc(13.0).max(10), 400, mut_c, 0);
+            text(hdc, f, Rect{left:fx+sc(22.0),top:fy,right:fx+fw-sc(12.0),bottom:fy+lay.feature_row}, sc(13.5).max(11), 400, rgb(205,205,205), 0x0010);
         }
-        // selector
-        text(hdc, &app.selector_label, Rect{left:x,top:lay.selector_top-sc(30.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sc(15.0).max(12), 700, rgb(255,255,255), 0x0020|0x8000);
+
+        // Selector: filas planas, borde fino, radio simple.
+        text(hdc, &app.selector_label, Rect{left:x,top:lay.selector_top-sc(28.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sc(14.0).max(12), 700, ink, 0x0020|0x8000);
         for (i, opt) in app.options.iter().enumerate() {
-            let mut r = lay.options[i];
+            let r = lay.options[i];
             let hov = app.hover_anim.get(8+i).copied().unwrap_or(0.0);
-            r.left += (hov*4.0*s) as i32;
             let sel = app.selected == i;
-            let bg = if sel { blend(a,(0,0,0),0.20) } else { blend((22,22,32),(0,0,0),0.35+hov*0.65) };
-            fill_round(hdc, r, sc(10.0), bg, Some(if sel { ac } else { rgb(48,48,64) }));
-            if sel { fill_rect(hdc, Rect{left:r.left,top:r.top+sc(8.0),right:r.left+sc(4.0),bottom:r.bottom-sc(8.0)}, ac); }
-            circle(hdc, r.left+sc(24.0), (r.top+r.bottom)/2, sc(8.0), if sel { ac } else { rgb(38,38,52) });
-            if sel { circle(hdc, r.left+sc(24.0), (r.top+r.bottom)/2, sc(3.0), rgb(255,255,255)); }
-            text(hdc, opt, Rect{left:r.left+sc(44.0),top:r.top,right:r.right-sc(12.0),bottom:r.bottom}, sc(15.0).max(11), if sel {700} else {400}, rgb(240,238,248), 0x0004|0x0020|0x8000);
+            let bg = blend((24,24,24),(0,0,0), if sel {1.0} else {hov});
+            fill_round(hdc, r, sc(6.0), bg, Some(if sel { rgb(90,90,90) } else { line_c }));
+            circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, sc(7.0), rgb(0,0,0));
+            // aro del radio
+            unsafe { let pen = CreatePen(0,1, if sel {ac} else {rgb(90,90,90)}); let op = SelectObject(hdc, pen);
+                let br = GetStockObject(5); let ob = SelectObject(hdc, br);
+                Ellipse(hdc, r.left+sc(13.0), (r.top+r.bottom)/2-sc(7.0), r.left+sc(27.0), (r.top+r.bottom)/2+sc(7.0));
+                SelectObject(hdc, op); SelectObject(hdc, ob); DeleteObject(pen); }
+            if sel { circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, sc(3.0), ac); }
+            text(hdc, opt, Rect{left:r.left+sc(38.0),top:r.top,right:r.right-sc(10.0),bottom:r.bottom}, sc(13.5).max(11), if sel {600} else {400}, ink, 0x0004|0x0020|0x8000);
         }
         if !app.info_line.is_empty() {
-            text(hdc, &app.info_line, Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(24.0)}, sc(13.0).max(10), 400, rgb(158,156,178), 0x0020|0x8000);
+            text(hdc, &app.info_line, Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(22.0)}, sc(12.0).max(10), 400, mut_c, 0x0020|0x8000);
         }
-        // botones con elevación animada
+
+        // Botones: blanco sólido el principal, resto con borde. Sin degradado.
         for (i, btn) in app.buttons.iter().enumerate() {
             let hov = app.hover_anim.get(i).copied().unwrap_or(0.0);
             let mut r = lay.buttons[i];
-            r.top -= (hov*2.0*s) as i32; r.bottom -= (hov*2.0*s) as i32;
             if app.pressed == Some(btn.id) { r.top += 1; r.bottom += 1; }
             match btn.kind {
                 BtnKind::Primary => {
-                    // degradado horizontal por franjas anchas (no línea a línea)
-                    let steps = 24; let bw = r.right-r.left;
-                    for k in 0..steps { let c = lerp(a, b, k as f32/(steps-1) as f32);
-                        let cc = if hov>0.0 { lerp(a, b, k as f32/(steps-1) as f32) } else { c };
-                        fill_rect(hdc, Rect{left:r.left+bw*k/steps,top:r.top,right:r.left+bw*(k+1)/steps+1,bottom:r.bottom}, cc); }
-                    // recorta esquinas con negro OLED
-                    for (cx,cy) in [(r.left,r.top),(r.right,r.top),(r.left,r.bottom),(r.right,r.bottom)] { circle(hdc,cx,cy,sc(7.0),rgb(0,0,0)); }
-                    let shine = ((now/14) % ((bw+220).max(1) as u64)) as i32 - 110;
-                    line(hdc, r.left+shine, r.bottom, r.left+shine+sc(46.0), r.top, blend((255,255,255),a,0.35), sc(10.0).max(4));
-                    for (cx,cy) in [(r.left,r.top),(r.right,r.top),(r.left,r.bottom),(r.right,r.bottom)] { circle(hdc,cx,cy,sc(7.0),rgb(0,0,0)); }
-                    text(hdc, &btn.label, r, sc(19.0).max(14), 750, rgb(255,255,255), 0x0001|0x0004|0x0020|0x8000);
+                    let c = blend((255,255,255),(215,215,215),hov);
+                    fill_round(hdc, r, sc(6.0), c, None);
+                    text(hdc, &btn.label, r, sc(15.0).max(12), 700, rgb(0,0,0), 0x0001|0x0004|0x0020|0x8000);
                 }
-                BtnKind::Secondary => { fill_round(hdc, r, sc(12.0), blend((26,26,40),(0,0,0),0.45+hov*0.55), Some(blend(a,(0,0,0),0.55+hov*0.45)));
-                    text(hdc, &btn.label, r, sc(16.0).max(12), 600, rgb(238,236,248), 0x0001|0x0004|0x0020|0x8000); }
-                BtnKind::Danger => { fill_round(hdc, r, sc(12.0), blend((72,18,30),(0,0,0),0.45+hov*0.55), Some(rgb(220,90,110)));
-                    text(hdc, &btn.label, r, sc(16.0).max(12), 600, rgb(255,205,215), 0x0001|0x0004|0x0020|0x8000); }
-                BtnKind::Ghost => { if hov>0.02 { fill_round(hdc, r, sc(12.0), blend(a,(0,0,0),0.16*hov), None); }
-                    text(hdc, &btn.label, r, sc(15.0).max(12), 600, blend(a,(120,118,140),0.35+hov*0.65), 0x0001|0x0004|0x0020|0x8000); }
+                BtnKind::Secondary => {
+                    fill_round(hdc, r, sc(6.0), blend((24,24,24),(0,0,0),hov), Some(rgb(56,56,56)));
+                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, ink, 0x0001|0x0004|0x0020|0x8000);
+                }
+                BtnKind::Danger => {
+                    fill_round(hdc, r, sc(6.0), blend((36,14,14),(0,0,0),hov), Some(rgb(90,40,40)));
+                    text(hdc, &btn.label, r, sc(14.0).max(11), 400, rgb(240,170,170), 0x0001|0x0004|0x0020|0x8000);
+                }
+                BtnKind::Ghost => {
+                    text(hdc, &btn.label, r, sc(13.5).max(11), 400, blend((255,255,255),(150,150,150),hov), 0x0001|0x0004|0x0020|0x8000);
+                }
             }
         }
-        // estado + progreso animado con brillo viajero
-        let foot_h = sc(86.0);
+
+        // Estado y progreso: barra fina, sin pulso ni brillo viajero.
+        let foot_h = sc(78.0);
         if !app.status.is_empty() {
-            text(hdc, &app.status, Rect{left:x,top:h-foot_h,right:x+cw,bottom:h-sc(52.0)}, sc(15.0).max(11), 600, rgb(205,245,218), 0x0001|0x0010);
+            text(hdc, &app.status, Rect{left:x,top:h-foot_h,right:x+cw,bottom:h-sc(48.0)}, sc(13.5).max(11), 400, rgb(190,220,195), 0x0001|0x0010);
         }
         if app.progress >= 0 {
-            let bar = Rect{left:x,top:h-sc(48.0),right:x+cw,bottom:h-sc(40.0)};
-            fill_round(hdc, bar, sc(4.0), rgb(26,26,38), None);
+            let bar = Rect{left:x,top:h-sc(44.0),right:x+cw,bottom:h-sc(40.0)};
+            fill_rect(hdc, bar, rgb(30,30,30));
             let fw = ((bar.right-bar.left) as f32 * app.shown_progress.clamp(0.0,100.0)/100.0) as i32;
-            if fw > 8 { fill_round(hdc, Rect{right:bar.left+fw,..bar}, sc(4.0), ac, None);
-                let pulse = bar.left + ((now/9) % (fw.max(1) as u64)) as i32;
-                circle(hdc, pulse, (bar.top+bar.bottom)/2, sc(3.0), rgb(255,255,255)); }
+            if fw > 0 { fill_rect(hdc, Rect{right:bar.left+fw,..bar}, ac); }
         }
-        text(hdc, &app.footer, Rect{left:x,top:h-sc(32.0),right:x+cw,bottom:h-sc(8.0)}, sc(12.0).max(9), 400, rgb(138,136,158), 0x0001|0x0020|0x8000);
+        text(hdc, &app.footer, Rect{left:x,top:h-sc(30.0),right:x+cw,bottom:h-sc(8.0)}, sc(11.5).max(9), 400, rgb(120,120,120), 0x0001|0x0020|0x8000);
         BitBlt(screen, 0, 0, w, h, mem, 0, 0, 0x00CC0020);
         SelectObject(mem, old_bmp); DeleteObject(bmp); DeleteDC(mem);
         EndPaint(hwnd, &ps);

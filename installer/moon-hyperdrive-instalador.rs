@@ -249,18 +249,18 @@ fn main() {
     let n = targets.len();
     let mut app = App::new(
         "Moon HyperDrive",
-        "El mod de coches de SoyHckrcitoo para Minecraft Fabric 1.20.1.\nElige tu perfil o launcher y a conducir: sin administrador.",
+        "Soy SoyHckrcitoo. Este instalador te pone mi mod de coches en\nMinecraft Fabric 1.20.1. Elige dónde y pulsa instalar.",
         vec![
             "Lykan Hypersport, Chiron, Revuelto, Jesko y Nevera conducibles".into(),
             "Garaje con tuning: pinta, repara y mejora el motor".into(),
             "Daño real: choques, humo, fuego… y en agua se ahoga".into(),
             "MoonLight (tecla L): luz tipo shader sin perder FPS".into(),
         ],
-        Theme { bg_top: (0, 0, 0), bg_bottom: (0, 0, 0), accent_a: (139, 47, 247), accent_b: (232, 47, 160), card: (18, 12, 34), variant: 0 },
-        "SoyHckrcitoo  •  Fabric 1.20.1  •  No necesitas ser administrador",
+        Theme { bg_top: (0, 0, 0), bg_bottom: (0, 0, 0), accent_a: (168, 85, 247), accent_b: (168, 85, 247), card: (0, 0, 0), variant: 0 },
+        "SoyHckrcitoo · Fabric 1.20.1 · sin administrador",
         on_click,
     );
-    app.selector_label = "¿Dónde lo instalo? (detectado en tu PC)".into();
+    app.selector_label = "Dónde lo instalo (esto es lo que tienes en el PC)".into();
     app.options_top = 348;
     app.options = targets.iter().map(|t| t.label.clone()).collect();
     app.option_data = targets.iter().map(|t| t.data.clone()).collect();
@@ -268,7 +268,7 @@ fn main() {
     let buttons_y = 348 + n as i32 * 42 + 34;
     app.add_button(1, "Instalar el mod", BtnKind::Primary, 48, buttons_y, 684, 56);
     app.add_button(2, "Abrir carpeta de mods del destino", BtnKind::Secondary, 48, buttons_y + 68, 684, 46);
-    app.add_button(3, "Únete a mi Discord", BtnKind::Ghost, 262, buttons_y + 122, 256, 34);
+    app.add_button(3, "Mi Discord", BtnKind::Ghost, 262, buttons_y + 122, 256, 34);
     app.status = "Elige destino y pulsa «Instalar el mod».".into();
     run(app, "Moon HyperDrive — Instalador", 780, buttons_y + 260);
 }
