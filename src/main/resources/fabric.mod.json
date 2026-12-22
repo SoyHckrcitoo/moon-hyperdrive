@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "moonhyperdrive",
+  "version": "1.0.0",
+  "name": "Moon HyperDrive",
+  "description": "Hipercoches conducibles, garaje con tuning, daño real, motor ahogado en agua y MoonLight (luz tipo shader sin coste). Modelos originales de bloques.",
+  "authors": [
+    "SoyHckrcitoo"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "es.soyhckrcitoo.hyperdrive.MoonHyperDrive"
+    ],
+    "client": [
+      "es.soyhckrcitoo.hyperdrive.client.MoonHyperDriveClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.14.21",
+    "minecraft": "~1.20.1",
+    "java": ">=17",
+    "fabric-api": "*"
+  }
+}

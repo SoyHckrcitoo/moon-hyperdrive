@@ -1,0 +1,23 @@
+{
+  "itemGroup.moonhyperdrive.main": "Moon HyperDrive",
+  "item.moonhyperdrive.garage_spawner": "Generador de garaje",
+  "block.moonhyperdrive.tuning_station": "Estación de tuning",
+  "entity.moonhyperdrive.car": "Hipercoche",
+  "key.moonhyperdrive.moonlight": "MoonLight (luz tipo shader)",
+  "category.moonhyperdrive": "Moon HyperDrive",
+  "msg.moonhyperdrive.garage": "Garaje creado. Mete el coche y usa la estación de tuning.",
+  "msg.moonhyperdrive.no_car": "No hay coche cerca de la estación.",
+  "msg.moonhyperdrive.painted": "Pintura cambiada.",
+  "msg.moonhyperdrive.repaired": "Reparado: %s/%s",
+  "msg.moonhyperdrive.upgraded": "Motor nivel %s/3",
+  "msg.moonhyperdrive.max_upgrade": "Motor al máximo (3/3).",
+  "msg.moonhyperdrive.stats": "Salud %s/%s | Motor %s/3 | %s",
+  "msg.moonhyperdrive.tuning_help": "Tinte=pintar, hierro=reparar, diamante=mejorar motor.",
+  "msg.moonhyperdrive.flooded": "Motor ahogado: sal del agua y espera, o repara en tuning.",
+  "msg.moonhyperdrive.moonlight": "MoonLight nivel %s",
+  "item.moonhyperdrive.lykan_hypersport": "Lykan Hypersport",
+  "item.moonhyperdrive.chiron": "Chiron",
+  "item.moonhyperdrive.revuelto": "Revuelto",
+  "item.moonhyperdrive.jesko": "Jesko",
+  "item.moonhyperdrive.nevera": "Nevera"
+}
