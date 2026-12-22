@@ -270,5 +270,5 @@ fn main() {
     app.add_button(2, "Abrir carpeta de mods del destino", BtnKind::Secondary, 48, buttons_y + 68, 684, 46);
     app.add_button(3, "Mi Discord", BtnKind::Ghost, 262, buttons_y + 122, 256, 34);
     app.status = "Elige destino y pulsa «Instalar el mod».".into();
-    run(app, "Moon HyperDrive — Instalador", 780, buttons_y + 260);
+    run(app, "Moon HyperDrive — Instalador", 780, 960);
 }

@@ -57,6 +57,7 @@ extern "system" {
     fn FillRect(hdc: Hdc, r: *const Rect, brush: *mut core::ffi::c_void) -> i32;
     fn SetTimer(h: Hwnd, id: usize, ms: u32, f: usize) -> usize;
     fn GetDpiForWindow(h: Hwnd) -> u32;
+    fn GetDpiForSystem() -> u32;
     fn SystemParametersInfoW(a: u32, b: u32, c: *mut core::ffi::c_void, d: u32) -> i32;
 }
 #[link(name = "gdi32")]
@@ -69,6 +70,7 @@ extern "system" {
     fn Ellipse(hdc: Hdc, l: i32, t: i32, r: i32, b: i32) -> i32;
     fn Rectangle(hdc: Hdc, l: i32, t: i32, r: i32, b: i32) -> i32;
     fn CreateRoundRectRgn(l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> *mut core::ffi::c_void;
+    fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> *mut core::ffi::c_void;
     fn SelectClipRgn(hdc: Hdc, rgn: *mut core::ffi::c_void) -> i32;
     fn SetBkMode(hdc: Hdc, mode: i32) -> i32;
     fn SetTextColor(hdc: Hdc, color: u32) -> u32;
@@ -117,6 +119,7 @@ pub struct App {
     pub selected: usize, pub options_top: i32, pub info_line: String, pub data: String,
     hover: Option<usize>, pressed: Option<usize>, hwnd: Hwnd,
     pub base_w: i32, pub base_h: i32, start_ms: u64, hover_anim: [f32; 16], shown_progress: f32,
+    scroll: i32, drag_scroll: Option<i32>, dpi: f32,
 }
 impl App {
     pub fn new(title: &str, subtitle: &str, features: Vec<String>, theme: Theme, footer: &str, on_click: fn(&mut App, usize, Hwnd)) -> Self {
@@ -124,7 +127,7 @@ impl App {
               footer: footer.into(), status: String::new(), progress: -1, busy: false,
               on_click, selector_label: String::new(), options: vec![], option_data: vec![],
               selected: 0, options_top: 0, info_line: String::new(), data: String::new(),
-              hover: None, pressed: None, hwnd: null_mut(), base_w: 780, base_h: 800, start_ms: 0, hover_anim: [0.0; 16], shown_progress: 0.0 }
+              hover: None, pressed: None, hwnd: null_mut(), base_w: 780, base_h: 800, start_ms: 0, hover_anim: [0.0; 16], shown_progress: 0.0, scroll: 0, drag_scroll: None, dpi: 1.0 }
     }
     pub fn add_button(&mut self, id: usize, label: &str, kind: BtnKind, x: i32, y: i32, w: i32, h: i32) {
         self.buttons.push(Button { id, label: label.into(), kind, rect: Rect { left: x, top: y, right: x + w, bottom: y + h } });
@@ -148,6 +151,8 @@ const WM_SETCURSOR: u32 = 0x0020;
 const WM_TIMER: u32 = 0x0113;
 const WM_GETMINMAXINFO: u32 = 0x0024;
 const WM_SIZE: u32 = 0x0005;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_KEYDOWN: u32 = 0x0100;
 const GWLP_USERDATA: i32 = -21;
 
 fn font(px: i32, weight: i32) -> *mut core::ffi::c_void {
@@ -229,39 +234,72 @@ fn entrance(app: &App, delay_ms: u64) -> (f32, i32) {
 fn fade(c: (u8,u8,u8), a: f32) -> u32 { blend(c, (0,0,0), a) }
 fn shift(r: Rect, dy: i32) -> Rect { Rect{top:r.top+dy, bottom:r.bottom+dy, ..r} }
 
-pub struct Layout { s: f32, x: i32, w: i32, features_top: i32, feature_row: i32, feature_cols: usize,
-    selector_top: i32, options: Vec<Rect>, info_y: i32, buttons: Vec<Rect> }
+
+// Layout a prueba de pantallas bajas: cabecera fija arriba, botón principal
+// + estado + pie fijos abajo, y todo lo demás (lista, selector, botones
+// secundarios) en una zona central con scroll. Nada se corta ni se solapa
+// aunque haya 8 destinos o 6 botones y la ventana sea pequeña.
+pub struct Layout { s: f32, x: i32, w: i32, header_h: i32, viewport_top: i32, viewport_bottom: i32,
+    features_top: i32, feature_row: i32, feature_cols: usize,
+    selector_top: i32, options: Vec<Rect>, info_y: i32, buttons: Vec<Rect>,
+    primary: Rect, status_top: i32, content_h: i32, max_scroll: i32, scroll: i32, thumb: Option<Rect> }
 fn layout(app: &App, w: i32, h: i32) -> Layout {
-    let s = ((w as f32 / app.base_w as f32).min(h as f32 / app.base_h as f32)).clamp(0.62, 1.28);
+    // Escala por ancho (legible siempre); el alto lo resuelve el scroll.
+    let s = (w as f32 / app.base_w as f32).clamp(0.72, 1.15);
     let sc = |v: f32| (v * s).round() as i32;
-    let margin = ((w as f32 * 0.055) as i32).clamp(18, 64);
+    let margin = ((w as f32 * 0.055) as i32).clamp(16, 56);
     let cw = (w - margin * 2).min(1040);
     let x = (w - cw) / 2;
-    let features_top = sc(142.0);
+    // Cabecera: título + subtítulo (líneas según ancho) + regla.
+    let chars_per_line = ((cw as f32 / (sc(14.0) as f32 * 0.52)) as i32).max(20);
+    let sub_lines = app.subtitle.split(char::from(10)).map(|l| ((l.chars().count() as i32 + chars_per_line - 1) / chars_per_line).max(1)).sum::<i32>();
+    let header_h = sc(30.0) + sc(38.0) + sub_lines * sc(19.0) + sc(18.0);
+    // Barra inferior fija: estado (2 líneas) + botón principal + progreso + pie.
+    let bottom_h = sc(40.0) + sc(52.0) + sc(10.0) + sc(30.0);
+    let viewport_top = header_h;
+    let viewport_bottom = (h - bottom_h).max(viewport_top + sc(90.0));
+    let status_top = viewport_bottom + sc(6.0);
+    let primary = Rect{left:x, top:status_top + sc(40.0), right:x+cw, bottom:status_top + sc(40.0) + sc(52.0)};
+    // Contenido desplazable (coordenadas de contenido, 0 = inicio).
+    let features_top = sc(10.0);
     let cols = if cw > 700 { 2 } else { 1 };
     let rows = (app.features.len() + cols - 1) / cols.max(1);
-    let feature_row = sc(30.0);
-    let selector_top = features_top + rows as i32 * feature_row + sc(34.0);
-    let oh = sc(38.0); let gap = sc(6.0);
+    let feature_row = sc(32.0);
+    let selector_top = features_top + rows as i32 * feature_row + sc(40.0);
+    let oh = sc(40.0); let gap = sc(6.0);
     let mut options = vec![];
     for i in 0..app.options.len() { let top = selector_top + i as i32 * (oh + gap);
         options.push(Rect{left:x, top, right:x+cw, bottom:top+oh}); }
-    let info_y = selector_top + app.options.len() as i32 * (oh + gap) + sc(4.0);
-    let mut by = info_y + sc(30.0);
+    let info_y = selector_top + app.options.len() as i32 * (oh + gap) + sc(8.0);
+    let mut by = info_y + sc(34.0);
     let mut buttons = vec![];
-    for (i, _) in app.buttons.iter().enumerate() {
-        let bh = sc(if i == 0 { 48.0 } else if i == 1 { 42.0 } else { 32.0 });
-        let (bx, bw) = if i >= 2 { (x + cw/2 - sc(150.0), sc(300.0)) } else { (x, cw) };
+    for (i, btn) in app.buttons.iter().enumerate() {
+        if i == 0 { buttons.push(primary); continue; } // el principal va fijo abajo
+        let bh = sc(match btn.kind { BtnKind::Ghost => 34.0, _ => 44.0 });
+        let (bx, bw) = if btn.kind == BtnKind::Ghost { (x + cw/2 - sc(150.0).min(cw/2), sc(300.0).min(cw)) } else { (x, cw) };
         buttons.push(Rect{left:bx, top:by, right:bx+bw, bottom:by+bh});
         by += bh + sc(10.0);
     }
-    Layout { s, x, w: cw, features_top, feature_row, feature_cols: cols, selector_top, options, info_y, buttons }
+    let content_h = by + sc(14.0);
+    let viewport_h = (viewport_bottom - viewport_top).max(1);
+    let max_scroll = (content_h - viewport_h).max(0);
+    let scroll = app.scroll.clamp(0, max_scroll);
+    let thumb = if max_scroll > 0 {
+        let track_h = viewport_h - sc(16.0);
+        let th = ((track_h as f32 * viewport_h as f32 / content_h as f32) as i32).max(sc(36.0)).min(track_h);
+        let ty = viewport_top + sc(8.0) + ((track_h - th) as f32 * scroll as f32 / max_scroll as f32) as i32;
+        Some(Rect{left:w - sc(12.0), top:ty, right:w - sc(6.0), bottom:ty + th})
+    } else { None };
+    Layout { s, x, w: cw, header_h, viewport_top, viewport_bottom, features_top, feature_row,
+        feature_cols: cols, selector_top, options, info_y, buttons, primary, status_top,
+        content_h, max_scroll, scroll, thumb }
 }
 
 
-// Diseño sobrio OLED con animaciones estilo Apple: entrada escalonada
-// fade+subida con easing largo, hover que escala ligeramente el botón,
-// selector con radio que crece y progreso suave. Sin degradados ni adornos.
+
+
+// Diseño sobrio OLED con animaciones estilo Apple y scroll central:
+// cabecera y botón principal siempre visibles, nada cortado.
 fn paint(app: &App, hwnd: Hwnd) {
     unsafe {
         let mut ps: PaintStruct = std::mem::zeroed();
@@ -278,39 +316,41 @@ fn paint(app: &App, hwnd: Hwnd) {
         let (x, cw) = (lay.x, lay.w);
         let a = app.theme.accent_a;
         let ac = rgb(a.0,a.1,a.2);
-        let ink = rgb(237,237,237); let mut_c = rgb(150,150,150); let line_c = rgb(38,38,38);
+        let line_c = rgb(38,38,38);
+        let dy = lay.viewport_top - lay.scroll; // contenido -> pantalla
 
-        // Cabecera con entrada escalonada estilo Apple.
+        // Cabecera fija.
         let (a0, d0) = entrance(app, 0);
         let (a1, d1) = entrance(app, 90);
-        text(hdc, &app.title, shift(Rect{left:x,top:sc(30.0),right:x+cw,bottom:sc(68.0)}, d0), sc(28.0).max(20), 700, fade((237,237,237), a0), 0x0020|0x8000);
-        text(hdc, &app.subtitle, shift(Rect{left:x,top:sc(72.0),right:x+cw,bottom:sc(118.0)}, d1), sc(14.0).max(11), 400, fade((150,150,150), a1), 0x0010);
+        text(hdc, &app.title, shift(Rect{left:x,top:sc(26.0),right:x+cw,bottom:sc(64.0)}, d0), sc(28.0).max(20), 700, fade((237,237,237), a0), 0x0020|0x8000);
+        text(hdc, &app.subtitle, shift(Rect{left:x,top:sc(68.0),right:x+cw,bottom:lay.header_h-sc(14.0)}, d1), sc(14.0).max(11), 400, fade((150,150,150), a1), 0x0010);
         let (a_line, _) = entrance(app, 160);
         let lw = (cw as f32 * a_line) as i32;
-        if lw > 0 { line(hdc, x, sc(126.0), x+lw, sc(126.0), line_c, 1); }
+        if lw > 0 { line(hdc, x, lay.header_h-sc(8.0), x+lw, lay.header_h-sc(8.0), line_c, 1); }
 
-        // Qué trae: lista plana con guion, sin números ni tarjetas.
+        // Zona central con scroll, recortada para que nunca pise la barra inferior.
+        let clip = CreateRectRgn(0, lay.viewport_top, w, lay.viewport_bottom);
+        SelectClipRgn(hdc, clip);
         for (i, f) in app.features.iter().enumerate() {
             let col = i % lay.feature_cols; let row = i / lay.feature_cols;
             let fw = cw / lay.feature_cols as i32;
-            let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row;
+            let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row + dy;
+            if fy + lay.feature_row < lay.viewport_top || fy > lay.viewport_bottom { continue; }
             let (fa, fd) = entrance(app, 220 + i as u64 * 70);
             text(hdc, "—", shift(Rect{left:fx,top:fy,right:fx+sc(20.0),bottom:fy+sc(22.0)}, fd), sc(13.0).max(10), 400, fade((150,150,150), fa), 0);
             text(hdc, f, shift(Rect{left:fx+sc(22.0),top:fy,right:fx+fw-sc(12.0),bottom:fy+lay.feature_row}, fd), sc(13.5).max(11), 400, fade((205,205,205), fa), 0x0010);
         }
-
-        // Selector: filas planas, borde fino, radio simple.
         let (sa, sd) = entrance(app, 520);
-        text(hdc, &app.selector_label, shift(Rect{left:x,top:lay.selector_top-sc(28.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sd), sc(14.0).max(12), 700, fade((237,237,237), sa), 0x0020|0x8000);
+        text(hdc, &app.selector_label, shift(Rect{left:x,top:lay.selector_top-sc(30.0)+dy,right:x+cw,bottom:lay.selector_top-sc(8.0)+dy}, sd), sc(14.0).max(12), 700, fade((237,237,237), sa), 0x0020|0x8000);
         for (i, opt) in app.options.iter().enumerate() {
             let (oa, od) = entrance(app, 580 + i as u64 * 70);
-            let r = shift(lay.options[i], od);
+            let r = shift(shift(lay.options[i], dy), od);
+            if r.bottom < lay.viewport_top || r.top > lay.viewport_bottom { continue; }
             let hov = app.hover_anim.get(8+i).copied().unwrap_or(0.0);
             let sel = app.selected == i;
             let bg = blend((24,24,24),(0,0,0), (if sel {1.0} else {hov}) * oa);
             fill_round(hdc, r, sc(6.0), bg, Some(fade(if sel {(90,90,90)} else {(38,38,38)}, oa)));
             circle(hdc, r.left+sc(20.0), (r.top+r.bottom)/2, sc(7.0), rgb(0,0,0));
-            // aro del radio
             unsafe { let pen = CreatePen(0,1, if sel {ac} else {rgb(90,90,90)}); let op = SelectObject(hdc, pen);
                 let br = GetStockObject(5); let ob = SelectObject(hdc, br);
                 Ellipse(hdc, r.left+sc(13.0), (r.top+r.bottom)/2-sc(7.0), r.left+sc(27.0), (r.top+r.bottom)/2+sc(7.0));
@@ -320,26 +360,19 @@ fn paint(app: &App, hwnd: Hwnd) {
         }
         if !app.info_line.is_empty() {
             let (ia, idy) = entrance(app, 900);
-            text(hdc, &app.info_line, shift(Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(22.0)}, idy), sc(12.0).max(10), 400, fade((150,150,150), ia), 0x0020|0x8000);
+            text(hdc, &app.info_line, shift(Rect{left:x,top:lay.info_y+dy,right:x+cw,bottom:lay.info_y+sc(24.0)+dy}, idy), sc(12.0).max(10), 400, fade((150,150,150), ia), 0x0020|0x8000);
         }
-
-        // Botones: blanco sólido el principal, resto con borde. Sin degradado.
-        for (i, btn) in app.buttons.iter().enumerate() {
+        // Botones secundarios (con scroll).
+        for (i, btn) in app.buttons.iter().enumerate().skip(1) {
             let hov = app.hover_anim.get(i).copied().unwrap_or(0.0);
             let (ba, bd) = entrance(app, 980 + i as u64 * 80);
-            let mut r = shift(lay.buttons[i], bd);
-            // Hover estilo Apple: escala muy ligera y suave.
+            let mut r = shift(shift(lay.buttons[i], dy), bd);
+            if r.bottom < lay.viewport_top || r.top > lay.viewport_bottom { continue; }
             let grow = (hov * sc(2.0) as f32).round() as i32;
             r.left -= grow; r.right += grow; r.top -= grow/2; r.bottom += grow/2;
             if app.pressed == Some(btn.id) { r.top += 1; r.bottom += 1; }
-            let _ = ba;
             match btn.kind {
-                BtnKind::Primary => {
-                    let c = fade((255,255,255), ba * (0.85 + 0.15*hov));
-                    fill_round(hdc, r, sc(6.0), c, None);
-                    text(hdc, &btn.label, r, sc(15.0).max(12), 700, rgb(0,0,0), 0x0001|0x0004|0x0020|0x8000);
-                }
-                BtnKind::Secondary => {
+                BtnKind::Primary | BtnKind::Secondary => {
                     fill_round(hdc, r, sc(6.0), blend((24,24,24),(0,0,0),hov*ba), Some(fade((56,56,56), ba)));
                     text(hdc, &btn.label, r, sc(14.0).max(11), 400, fade((237,237,237), ba), 0x0001|0x0004|0x0020|0x8000);
                 }
@@ -352,19 +385,37 @@ fn paint(app: &App, hwnd: Hwnd) {
                 }
             }
         }
+        SelectClipRgn(hdc, null_mut()); DeleteObject(clip);
 
-        // Estado y progreso: barra fina, sin pulso ni brillo viajero.
-        let foot_h = sc(78.0);
+        // Barra de scroll fina (solo si hace falta).
+        if let Some(t) = lay.thumb {
+            fill_round(hdc, Rect{left:t.left,top:lay.viewport_top+sc(8.0),right:t.right,bottom:lay.viewport_bottom-sc(8.0)}, sc(3.0), rgb(26,26,26), None);
+            fill_round(hdc, t, sc(3.0), rgb(110,110,110), None);
+        }
+
+        // Barra inferior fija: estado, botón principal, progreso y pie.
+        fill_rect(hdc, Rect{left:0,top:lay.viewport_bottom,right:w,bottom:h}, rgb(0,0,0));
+        line(hdc, x, lay.viewport_bottom, x+cw, lay.viewport_bottom, line_c, 1);
         if !app.status.is_empty() {
-            text(hdc, &app.status, Rect{left:x,top:h-foot_h,right:x+cw,bottom:h-sc(48.0)}, sc(13.5).max(11), 400, rgb(190,220,195), 0x0001|0x0010);
+            text(hdc, &app.status, Rect{left:x,top:lay.status_top,right:x+cw,bottom:lay.primary.top-sc(4.0)}, sc(13.0).max(11), 400, rgb(190,220,195), 0x0001|0x0010|0x8000);
+        }
+        if let Some(btn) = app.buttons.first() {
+            let hov = app.hover_anim.get(0).copied().unwrap_or(0.0);
+            let (ba, _) = entrance(app, 980);
+            let mut r = lay.primary;
+            let grow = (hov * sc(2.0) as f32).round() as i32;
+            r.left -= grow; r.right += grow; r.top -= grow/2; r.bottom += grow/2;
+            if app.pressed == Some(btn.id) { r.top += 1; r.bottom += 1; }
+            fill_round(hdc, r, sc(6.0), fade((255,255,255), ba * (0.85 + 0.15*hov)), None);
+            text(hdc, &btn.label, r, sc(15.0).max(12), 700, rgb(0,0,0), 0x0001|0x0004|0x0020|0x8000);
         }
         if app.progress >= 0 {
-            let bar = Rect{left:x,top:h-sc(44.0),right:x+cw,bottom:h-sc(40.0)};
+            let bar = Rect{left:x,top:lay.primary.bottom+sc(8.0),right:x+cw,bottom:lay.primary.bottom+sc(12.0)};
             fill_rect(hdc, bar, rgb(30,30,30));
             let fw = ((bar.right-bar.left) as f32 * app.shown_progress.clamp(0.0,100.0)/100.0) as i32;
             if fw > 0 { fill_rect(hdc, Rect{right:bar.left+fw,..bar}, ac); }
         }
-        text(hdc, &app.footer, Rect{left:x,top:h-sc(30.0),right:x+cw,bottom:h-sc(8.0)}, sc(11.5).max(9), 400, rgb(120,120,120), 0x0001|0x0020|0x8000);
+        text(hdc, &app.footer, Rect{left:x,top:h-sc(28.0),right:x+cw,bottom:h-sc(6.0)}, sc(11.5).max(9), 400, rgb(120,120,120), 0x0001|0x0020|0x8000);
         BitBlt(screen, 0, 0, w, h, mem, 0, 0, 0x00CC0020);
         SelectObject(mem, old_bmp); DeleteObject(bmp); DeleteDC(mem);
         EndPaint(hwnd, &ps);
@@ -373,14 +424,25 @@ fn paint(app: &App, hwnd: Hwnd) {
 fn light(c: (u8, u8, u8)) -> (u8, u8, u8) {
     let f = |x: u8| (x as u16 + 34).min(255) as u8; (f(c.0), f(c.1), f(c.2))
 }
+
 fn hit(app: &App, hwnd: Hwnd, x: i32, y: i32) -> Option<usize> {
     unsafe { let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
         let lay = layout(app, c.right, c.bottom);
-        for (i, r) in lay.buttons.iter().enumerate() {
-            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return Some(app.buttons[i].id); } }
+        if let Some(btn) = app.buttons.first() {
+            let r = lay.primary;
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return Some(btn.id); }
+        }
+        if y < lay.viewport_top || y >= lay.viewport_bottom { return None; }
+        let cy = y - lay.viewport_top + lay.scroll;
+        for (i, r) in lay.buttons.iter().enumerate().skip(1) {
+            if x >= r.left && x < r.right && cy >= r.top && cy < r.bottom { return Some(app.buttons[i].id); } }
         for (i, r) in lay.options.iter().enumerate() {
-            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return Some(1000 + i); } }
+            if x >= r.left && x < r.right && cy >= r.top && cy < r.bottom { return Some(1000 + i); } }
         None }
+}
+fn clamp_scroll(app: &mut App, hwnd: Hwnd) {
+    unsafe { let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
+        app.scroll = app.scroll.clamp(0, layout(app, c.right, c.bottom).max_scroll); }
 }
 
 extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -392,7 +454,27 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
             WM_PAINT => { paint(app, hwnd); 0 }
             WM_SIZE => { InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
             WM_GETMINMAXINFO => { // mínimo usable en pantallas pequeñas
-                let info = lparam as *mut [i32; 10]; (*info)[6] = 520; (*info)[7] = 620; 0 }
+                let info = lparam as *mut [i32; 10];
+                (*info)[6] = (520.0 * app.dpi) as i32; (*info)[7] = (560.0 * app.dpi) as i32; 0 }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
+                app.scroll -= delta / 120 * 56;
+                clamp_scroll(app, hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
+            WM_KEYDOWN => {
+                let page = { let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
+                    let l = layout(app, c.right, c.bottom); (l.viewport_bottom - l.viewport_top - 40).max(80) };
+                match wparam as u32 {
+                    0x26 => app.scroll -= 48,          // flecha arriba
+                    0x28 => app.scroll += 48,          // flecha abajo
+                    0x21 => app.scroll -= page,        // RePág
+                    0x22 => app.scroll += page,        // AvPág
+                    0x24 => app.scroll = 0,            // Inicio
+                    0x23 => app.scroll = i32::MAX / 2, // Fin
+                    _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+                clamp_scroll(app, hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
             WM_TIMER => {
                 let mut dirty = true; // animaciones suaves a ~30 fps
                 for i in 0..16 {
@@ -408,6 +490,18 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
             WM_DESTROY => { PostQuitMessage(0); 0 }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+                if let Some(grab) = app.drag_scroll {
+                    let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
+                    let l = layout(app, c.right, c.bottom);
+                    if let Some(t) = l.thumb {
+                        let track = (l.viewport_bottom - l.viewport_top - 16).max(1);
+                        let span = (track - (t.bottom - t.top)).max(1);
+                        app.scroll = ((y - grab - l.viewport_top - 8) as f32 / span as f32 * l.max_scroll as f32) as i32;
+                        clamp_scroll(app, hwnd);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    return 0;
+                }
                 let hov = if app.busy { None } else { hit(app, hwnd, x, y) };
                 if hov != app.hover {
                     app.hover = hov;
@@ -417,17 +511,32 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
                 }
                 0
             }
-            WM_MOUSELEAVE => { app.hover = None; app.pressed = None; InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
+            WM_MOUSELEAVE => { app.hover = None; app.pressed = None; app.drag_scroll = None; InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
             WM_SETCURSOR => {
                 if app.hover.is_some() { SetCursor(LoadCursorW(null_mut(), 32649 as *const u16)); return 1; }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+                // ¿Barra de scroll? Arrastrarla o saltar a ese punto.
+                let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
+                let l = layout(app, c.right, c.bottom);
+                if let Some(t) = l.thumb {
+                    if x >= t.left - 6 && y >= l.viewport_top && y < l.viewport_bottom {
+                        if y >= t.top && y < t.bottom { app.drag_scroll = Some(y - t.top); }
+                        else {
+                            app.scroll += if y < t.top { -(l.viewport_bottom - l.viewport_top - 40) } else { l.viewport_bottom - l.viewport_top - 40 };
+                            clamp_scroll(app, hwnd);
+                        }
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
+                }
                 if !app.busy { app.pressed = hit(app, hwnd, x, y); InvalidateRect(hwnd, std::ptr::null(), 0); }
                 0
             }
             WM_LBUTTONUP => {
+                if app.drag_scroll.take().is_some() { InvalidateRect(hwnd, std::ptr::null(), 0); return 0; }
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
                 let clicked = if app.busy { None } else { hit(app, hwnd, x, y) };
                 let was = app.pressed.take();
@@ -455,17 +564,19 @@ pub fn run(mut app: App, window_title: &str, width: i32, height: i32) {
         };
         RegisterClassW(&wc);
         let style: u32 = 0x00CF0000; // redimensionable + maximizar
-        let mut r = Rect { left: 0, top: 0, right: width, bottom: height };
+        app.dpi = (GetDpiForSystem() as f32 / 96.0).clamp(1.0, 2.5);
+        let mut r = Rect { left: 0, top: 0, right: (width as f32 * app.dpi) as i32, bottom: (height as f32 * app.dpi) as i32 };
         AdjustWindowRectEx(&mut r, style, 0, 0);
         // Encaja en el área útil (sin barra de tareas) en cualquier pantalla/DPI
         let mut work = Rect::default();
         SystemParametersInfoW(0x0030, 0, &mut work as *mut Rect as *mut core::ffi::c_void, 0); // SPI_GETWORKAREA
         if work.right <= work.left { work = Rect{left:0,top:0,right:GetSystemMetrics(0),bottom:GetSystemMetrics(1)}; }
-        let avail_w = ((work.right - work.left) as f32 * 0.94) as i32;
-        let avail_h = ((work.bottom - work.top) as f32 * 0.94) as i32;
-        let fit = ((avail_w as f32 / (r.right-r.left) as f32).min(avail_h as f32 / (r.bottom-r.top) as f32)).min(1.0);
-        let ww = ((r.right - r.left) as f32 * fit) as i32;
-        let hh = ((r.bottom - r.top) as f32 * fit) as i32;
+        // Nunca más grande que el área útil (sin barra de tareas): ancho y
+        // alto se recortan por separado y el scroll absorbe lo que falte.
+        let avail_w = ((work.right - work.left) as f32 * 0.96) as i32;
+        let avail_h = ((work.bottom - work.top) as f32 * 0.96) as i32;
+        let ww = (r.right - r.left).min(avail_w);
+        let hh = (r.bottom - r.top).min(avail_h);
         let x = work.left + ((work.right - work.left) - ww) / 2;
         let y = work.top + ((work.bottom - work.top) - hh) / 2;
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(window_title).as_ptr(), style, x, y, ww, hh, null_mut(), null_mut(), inst, null_mut());
