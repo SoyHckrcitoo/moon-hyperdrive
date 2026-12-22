@@ -256,7 +256,7 @@ fn main() {
             "Daño real: choques, humo, fuego… y en agua se ahoga".into(),
             "MoonLight (tecla L): luz tipo shader sin perder FPS".into(),
         ],
-        Theme { bg_top: (0, 0, 0), bg_bottom: (0, 0, 0), accent_a: (139, 47, 247), accent_b: (232, 47, 160), card: (18, 12, 34) },
+        Theme { bg_top: (0, 0, 0), bg_bottom: (0, 0, 0), accent_a: (139, 47, 247), accent_b: (232, 47, 160), card: (18, 12, 34), variant: 0 },
         "SoyHckrcitoo  •  Fabric 1.20.1  •  No necesitas ser administrador",
         on_click,
     );

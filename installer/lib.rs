@@ -55,6 +55,9 @@ extern "system" {
     fn GetSystemMetrics(idx: i32) -> i32;
     fn AdjustWindowRectEx(r: *mut Rect, style: u32, menu: i32, ex: u32) -> i32;
     fn FillRect(hdc: Hdc, r: *const Rect, brush: *mut core::ffi::c_void) -> i32;
+    fn SetTimer(h: Hwnd, id: usize, ms: u32, f: usize) -> usize;
+    fn GetDpiForWindow(h: Hwnd) -> u32;
+    fn SystemParametersInfoW(a: u32, b: u32, c: *mut core::ffi::c_void, d: u32) -> i32;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -75,12 +78,17 @@ extern "system" {
     fn CreateCompatibleBitmap(hdc: Hdc, w: i32, h: i32) -> *mut core::ffi::c_void;
     fn BitBlt(dst: Hdc, x: i32, y: i32, w: i32, h: i32, src: Hdc, sx: i32, sy: i32, rop: u32) -> i32;
     fn DeleteDC(hdc: Hdc) -> i32;
+    fn Polygon(hdc: Hdc, pts: *const Point, n: i32) -> i32;
+    fn Polyline(hdc: Hdc, pts: *const Point, n: i32) -> i32;
+    fn MoveToEx(hdc: Hdc, x: i32, y: i32, old: *mut Point) -> i32;
+    fn LineTo(hdc: Hdc, x: i32, y: i32) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> Hinstance;
     pub fn Sleep(ms: u32);
     fn GetSystemTime(st: *mut SystemTime);
+    fn GetTickCount64() -> u64;
 }
 #[repr(C)]
 struct SystemTime { year: u16, month: u16, dow: u16, day: u16, hour: u16, min: u16, sec: u16, ms: u16 }
@@ -98,7 +106,7 @@ pub struct Button { pub id: usize, pub label: String, pub kind: BtnKind, pub rec
 pub struct Theme {
     pub bg_top: (u8, u8, u8), pub bg_bottom: (u8, u8, u8),
     pub accent_a: (u8, u8, u8), pub accent_b: (u8, u8, u8),
-    pub card: (u8, u8, u8),
+    pub card: (u8, u8, u8), pub variant: u8, // 0 coches, 1 blox
 }
 pub struct App {
     pub title: String, pub subtitle: String, pub features: Vec<String>,
@@ -108,6 +116,7 @@ pub struct App {
     pub selector_label: String, pub options: Vec<String>, pub option_data: Vec<String>,
     pub selected: usize, pub options_top: i32, pub info_line: String, pub data: String,
     hover: Option<usize>, pressed: Option<usize>, hwnd: Hwnd,
+    pub base_w: i32, pub base_h: i32, start_ms: u64, hover_anim: [f32; 16], shown_progress: f32,
 }
 impl App {
     pub fn new(title: &str, subtitle: &str, features: Vec<String>, theme: Theme, footer: &str, on_click: fn(&mut App, usize, Hwnd)) -> Self {
@@ -115,7 +124,7 @@ impl App {
               footer: footer.into(), status: String::new(), progress: -1, busy: false,
               on_click, selector_label: String::new(), options: vec![], option_data: vec![],
               selected: 0, options_top: 0, info_line: String::new(), data: String::new(),
-              hover: None, pressed: None, hwnd: null_mut() }
+              hover: None, pressed: None, hwnd: null_mut(), base_w: 780, base_h: 800, start_ms: 0, hover_anim: [0.0; 16], shown_progress: 0.0 }
     }
     pub fn add_button(&mut self, id: usize, label: &str, kind: BtnKind, x: i32, y: i32, w: i32, h: i32) {
         self.buttons.push(Button { id, label: label.into(), kind, rect: Rect { left: x, top: y, right: x + w, bottom: y + h } });
@@ -123,7 +132,7 @@ impl App {
     /// Actualiza estado + progreso y repinta al instante (sin consola).
     pub fn step(&mut self, status: &str, progress: i32) {
         self.status = status.into(); self.progress = progress;
-        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 1); UpdateWindow(self.hwnd); Sleep(170); }
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 1); UpdateWindow(self.hwnd); Sleep(90); }
     }
     pub fn done(&mut self, status: &str) { self.busy = false; self.step(status, 100); }
     pub fn fail(&mut self, status: &str) { self.busy = false; self.progress = -1; self.step(status, -1); }
@@ -136,6 +145,9 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SETCURSOR: u32 = 0x0020;
+const WM_TIMER: u32 = 0x0113;
+const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_SIZE: u32 = 0x0005;
 const GWLP_USERDATA: i32 = -21;
 
 fn font(px: i32, weight: i32) -> *mut core::ffi::c_void {
@@ -191,96 +203,192 @@ fn circle(hdc: Hdc, cx: i32, cy: i32, rad: i32, color: u32) {
 fn fill_rect(hdc: Hdc, r: Rect, color: u32) {
     unsafe { let b = CreateSolidBrush(color); FillRect(hdc, &r, b); DeleteObject(b); }
 }
+fn line(hdc: Hdc, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: i32) {
+    unsafe { let pen = CreatePen(0, width, color); let op = SelectObject(hdc, pen);
+        MoveToEx(hdc, x1, y1, null_mut()); LineTo(hdc, x2, y2);
+        SelectObject(hdc, op); DeleteObject(pen); }
+}
+fn poly(hdc: Hdc, pts: &[(i32,i32)], fill: Option<u32>, border: Option<u32>, width: i32) {
+    unsafe { let v: Vec<Point> = pts.iter().map(|&(x,y)| Point{x,y}).collect();
+        let brush = CreateSolidBrush(fill.unwrap_or(0)); let pen = match border { Some(c)=>CreatePen(0,width,c), None=>CreatePen(5,0,0) };
+        let ob = SelectObject(hdc, if fill.is_some() { brush } else { GetStockObject(5) }); let op = SelectObject(hdc, pen);
+        Polygon(hdc, v.as_ptr(), v.len() as i32);
+        SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(brush); DeleteObject(pen); }
+}
+fn blend(c: (u8,u8,u8), bg: (u8,u8,u8), t: f32) -> u32 { lerp(bg, c, t.clamp(0.0,1.0)) }
+fn ease(t: f32) -> f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(3) }
+
+pub struct Layout { s: f32, x: i32, w: i32, features_top: i32, feature_row: i32, feature_cols: usize,
+    selector_top: i32, options: Vec<Rect>, info_y: i32, buttons: Vec<Rect> }
+fn layout(app: &App, w: i32, h: i32) -> Layout {
+    let s = ((w as f32 / app.base_w as f32).min(h as f32 / app.base_h as f32)).clamp(0.62, 1.28);
+    let sc = |v: f32| (v * s).round() as i32;
+    let margin = ((w as f32 * 0.055) as i32).clamp(18, 64);
+    let cw = (w - margin * 2).min(1040);
+    let x = (w - cw) / 2;
+    let features_top = sc(172.0);
+    let cols = if cw > 700 { 2 } else { 1 };
+    let rows = (app.features.len() + cols - 1) / cols.max(1);
+    let feature_row = sc(36.0);
+    let selector_top = features_top + rows as i32 * feature_row + sc(34.0);
+    let oh = sc(40.0); let gap = sc(6.0);
+    let mut options = vec![];
+    for i in 0..app.options.len() { let top = selector_top + i as i32 * (oh + gap);
+        options.push(Rect{left:x, top, right:x+cw, bottom:top+oh}); }
+    let info_y = selector_top + app.options.len() as i32 * (oh + gap) + sc(4.0);
+    let mut by = info_y + sc(30.0);
+    let mut buttons = vec![];
+    for (i, _) in app.buttons.iter().enumerate() {
+        let bh = sc(if i == 0 { 56.0 } else if i == 1 { 47.0 } else { 36.0 });
+        let (bx, bw) = if i >= 2 { (x + cw/2 - sc(150.0), sc(300.0)) } else { (x, cw) };
+        buttons.push(Rect{left:bx, top:by, right:bx+bw, bottom:by+bh});
+        by += bh + sc(10.0);
+    }
+    Layout { s, x, w: cw, features_top, feature_row, feature_cols: cols, selector_top, options, info_y, buttons }
+}
+
+fn graphic(app: &App, hdc: Hdc, x: i32, y: i32, w: i32, h: i32, t: f32, now: u64) {
+    let a = app.theme.accent_a; let b = app.theme.accent_b;
+    let ac = rgb(a.0,a.1,a.2); let bc = rgb(b.0,b.1,b.2);
+    // luna pequeña, identidad Moon, sin ocupar la cabecera
+    let mx = x + w - 34; let my = y + 30;
+    circle(hdc, mx, my, 17, rgb(255,240,198)); circle(hdc, mx+8, my-6, 15, rgb(0,0,0));
+    if app.theme.variant == 0 {
+        // carretera en perspectiva + silueta baja de hiperdeportivo (dibujo propio)
+        let horizon = y + h - 58;
+        for i in 0..7 { let yy = horizon + i*i*2; let off = ((now/28) as i32 + i*17) % 46;
+            line(hdc, x+8, yy, x+w-8, yy, blend(a,(0,0,0),0.16), 1); let _=off; }
+        line(hdc, x+26, y+h, x+w/2-26, horizon, blend(a,(0,0,0),0.55), 2);
+        line(hdc, x+w-10, y+h, x+w/2+42, horizon, blend(b,(0,0,0),0.55), 2);
+        let lift = ((now as f32/420.0).sin()*2.0) as i32;
+        let cy = y + h - 66 + lift;
+        let car = [(x+14,cy+34),(x+34,cy+18),(x+82,cy+10),(x+118,cy-16),(x+168,cy-18),(x+206,cy+8),(x+w-18,cy+20),(x+w-12,cy+36),(x+w-52,cy+38),(x+58,cy+38)];
+        poly(hdc, &car, Some(rgb(12,10,24)), Some(ac), 2);
+        line(hdc, x+118, cy-14, x+132, cy+12, bc, 2); line(hdc, x+166, cy-16, x+178, cy+12, bc, 2);
+        for wx in [x+58, x+w-58] { circle(hdc, wx, cy+38, 17, rgb(5,5,10)); circle(hdc, wx, cy+38, 17, rgb(5,5,10));
+            // llanta: aro con radios girando
+            for k in 0..3 { let ang = now as f32/180.0 + k as f32*2.094;
+                line(hdc, wx, cy+38, wx+(ang.cos()*12.0) as i32, cy+38+(ang.sin()*12.0) as i32, ac, 2); } }
+        for i in 0..4 { let yy = cy - 4 + i*13; let len = 34 + ((now/16 + i as u64*23) % 44) as i32;
+            line(hdc, x+2, yy, x+2+len, yy, blend(b,(0,0,0),0.75), 2); }
+    } else {
+        // bloques isométricos + gráfica FPS viva
+        let bob = ((now as f32/520.0).sin()*4.0) as i32;
+        let cube = |cx: i32, cy: i32, s: i32, c: (u8,u8,u8)| {
+            poly(hdc, &[(cx,cy-s),(cx+s,cy-s/2),(cx,cy),(cx-s,cy-s/2)], Some(blend(c,(0,0,0),0.55)), Some(rgb(c.0,c.1,c.2)), 1);
+            poly(hdc, &[(cx-s,cy-s/2),(cx,cy),(cx,cy+s),(cx-s,cy+s/2)], Some(blend(c,(0,0,0),0.28)), Some(rgb(c.0,c.1,c.2)), 1);
+            poly(hdc, &[(cx+s,cy-s/2),(cx,cy),(cx,cy+s),(cx+s,cy+s/2)], Some(blend(c,(0,0,0),0.40)), Some(rgb(c.0,c.1,c.2)), 1);
+        };
+        cube(x+62, y+76+bob, 42, a); cube(x+132, y+52-bob, 30, b); cube(x+178, y+92+bob/2, 24, a);
+        let gy = y + h - 18;
+        line(hdc, x+8, gy, x+w-8, gy, rgb(52,58,72), 1);
+        let mut prev: Option<(i32,i32)> = None;
+        for i in 0..28 { let px = x+10 + i*(w-20)/27;
+            let v = ((now as f32/300.0 + i as f32*0.55).sin()*0.5+0.5)*34.0 + ((i*37)%13) as f32;
+            let py = gy - 8 - (v*t) as i32;
+            if let Some((qx,qy)) = prev { line(hdc, qx,qy,px,py, ac, 2); } prev = Some((px,py)); }
+        text(hdc, "FPS", Rect{left:x+8,top:gy-58,right:x+70,bottom:gy-38}, 13, 800, bc, 0);
+    }
+}
+
 fn paint(app: &App, hwnd: Hwnd) {
     unsafe {
         let mut ps: PaintStruct = std::mem::zeroed();
         let screen = BeginPaint(hwnd, &mut ps);
         let mut client = Rect::default(); GetClientRect(hwnd, &mut client);
-        let (w, h) = (client.right, client.bottom);
-        // Doble bufer: se pinta todo fuera de pantalla y se copia de golpe.
-        // Asi no hay parpadeos ni textos viejos solapados.
+        let (w, h) = (client.right.max(1), client.bottom.max(1));
         let mem = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old_bmp = SelectObject(mem, bmp);
         let hdc = mem;
-        // Fondo OLED: negro puro.
-        fill_rect(hdc, client, rgb(0, 0, 0));
-        // Luna + estrellas (la sombra es negro puro, se funde con el fondo)
-        circle(hdc, w - 118, 92, 46, rgb(255, 240, 198));
-        circle(hdc, w - 92, 74, 40, rgb(0, 0, 0));
-        for (x, y, r) in [(w-210,52,3),(w-180,130,2),(w-60,168,3),(w-250,96,2),(w-40,40,2),(64,44,2)] {
-            circle(hdc, x, y, r, rgb(190, 180, 230));
-        }
-        // Franja de acento superior (solida, sin degradado por lineas)
-        fill_rect(hdc, Rect{left:0,top:0,right:w,bottom:5}, rgb(app.theme.accent_a.0, app.theme.accent_a.1, app.theme.accent_a.2));
-        text(hdc, &app.title, Rect{left:48,top:30,right:w-190,bottom:84}, 40, 800, rgb(255,255,255), 0x0000);
-        text(hdc, &app.subtitle, Rect{left:50,top:88,right:w-190,bottom:138}, 17, 400, rgb(200,192,235), 0x0010);
-        // Tarjeta de caracteristicas
-        let card = Rect{left:48,top:146,right:w-48,bottom:146+app.features.len() as i32*30+22};
-        fill_round(hdc, card, 16, rgb(app.theme.card.0, app.theme.card.1, app.theme.card.2), Some(rgb(70,58,120)));
+        fill_rect(hdc, client, rgb(0,0,0)); // OLED puro
+        let now = GetTickCount64();
+        let intro = ease((now.saturating_sub(app.start_ms)) as f32 / 620.0);
+        let lay = layout(app, w, h);
+        let s = lay.s; let sc = |v: f32| (v*s).round() as i32;
+        let (x, cw) = (lay.x, lay.w);
+        let a = app.theme.accent_a; let b = app.theme.accent_b;
+        let ac = rgb(a.0,a.1,a.2);
+        // estrellas discretas titilando
+        for i in 0..26u64 { let sx = ((i*173+61) % (w.max(2) as u64)) as i32; let sy = ((i*97+23) % 190) as i32;
+            let tw = 0.25 + 0.55*((now/700 + i) % 2) as f32;
+            circle(hdc, sx, sy, 1, blend((190,190,220),(0,0,0),tw*intro)); }
+        let rise = ((1.0-intro)*16.0*s) as i32;
+        // cabecera editorial: eyebrow, título, regla de acento animada
+        text(hdc, "SOYHCKRCITOO  ·  INSTALADOR", Rect{left:x,top:sc(26.0)+rise,right:x+cw,bottom:sc(48.0)+rise}, sc(12.0).max(10), 700, blend(a,(0,0,0),0.85), 0);
+        let title_w = if cw > 620 { cw - sc(300.0) } else { cw };
+        text(hdc, &app.title, Rect{left:x,top:sc(48.0)+rise,right:x+title_w,bottom:sc(102.0)+rise}, sc(43.0).max(26), 800, rgb(255,255,255), 0x0020|0x8000);
+        fill_rect(hdc, Rect{left:x,top:sc(106.0)+rise,right:x+((cw as f32*0.16*intro) as i32),bottom:sc(109.0)+rise}, ac);
+        text(hdc, &app.subtitle, Rect{left:x,top:sc(116.0)+rise,right:x+title_w,bottom:sc(166.0)+rise}, sc(16.0).max(12), 400, rgb(198,196,214), 0x0010);
+        if cw > 620 { graphic(app, hdc, x+cw-sc(282.0), sc(34.0)+rise, sc(282.0), sc(132.0), intro, now); }
+        // características numeradas, sin tarjetas genéricas
         for (i, f) in app.features.iter().enumerate() {
-            let y = card.top + 16 + i as i32 * 30;
-            circle(hdc, card.left + 26, y + 10, 9, rgb(app.theme.accent_a.0, app.theme.accent_a.1, app.theme.accent_a.2));
-            text(hdc, "✓", Rect{left:card.left+17,top:y-1,right:card.left+36,bottom:y+22}, 14, 800, rgb(255,255,255), 0x0001);
-            text(hdc, f, Rect{left:card.left+48,top:y,right:card.right-16,bottom:y+24}, 16, 400, rgb(240,236,255), 0x0000);
+            let col = i % lay.feature_cols; let row = i / lay.feature_cols;
+            let fw = cw / lay.feature_cols as i32;
+            let fx = x + col as i32 * fw; let fy = lay.features_top + row as i32 * lay.feature_row + ((1.0-ease(intro*1.4 - i as f32*0.08))*10.0*s) as i32;
+            text(hdc, &format!("{:02}", i+1), Rect{left:fx,top:fy,right:fx+sc(34.0),bottom:fy+sc(24.0)}, sc(13.0).max(10), 800, ac, 0);
+            text(hdc, f, Rect{left:fx+sc(38.0),top:fy,right:fx+fw-sc(14.0),bottom:fy+lay.feature_row}, sc(15.0).max(11), 400, rgb(232,230,240), 0x0010);
+            line(hdc, fx, fy+lay.feature_row-sc(7.0), fx+fw-sc(18.0), fy+lay.feature_row-sc(7.0), rgb(34,34,46), 1);
         }
-        // Selector de opciones (ruta / perfil / launcher)
-        if !app.options.is_empty() {
-            text(hdc, &app.selector_label, Rect{left:50,top:app.options_top-28,right:w-48,bottom:app.options_top-4}, 15, 700, rgb(255,255,255), 0x0000);
-            for (i, opt) in app.options.iter().enumerate() {
-                let top = app.options_top + i as i32 * 42;
-                let r = Rect{left:48,top,right:w-48,bottom:top+36};
-                let sel = app.selected == i;
-                let hov = app.hover == Some(1000 + i) && !app.busy;
-                let bg = if sel { rgb(26,20,48) } else if hov { rgb(18,18,28) } else { rgb(10,10,16) };
-                let border = if sel { rgb(app.theme.accent_a.0, app.theme.accent_a.1, app.theme.accent_a.2) } else { rgb(52,52,72) };
-                fill_round(hdc, r, 10, bg, Some(border));
-                circle(hdc, r.left + 24, top + 18, 8, if sel { rgb(app.theme.accent_a.0, app.theme.accent_a.1, app.theme.accent_a.2) } else { rgb(40,40,56) });
-                if sel { circle(hdc, r.left + 24, top + 18, 3, rgb(255,255,255)); }
-                text(hdc, opt, Rect{left:r.left+44,top:top+7,right:r.right-14,bottom:top+31}, 15, if sel {700} else {400}, rgb(240,236,255), 0x0000 | 0x0020 | 0x8000);
-            }
+        // selector
+        text(hdc, &app.selector_label, Rect{left:x,top:lay.selector_top-sc(30.0),right:x+cw,bottom:lay.selector_top-sc(6.0)}, sc(15.0).max(12), 700, rgb(255,255,255), 0x0020|0x8000);
+        for (i, opt) in app.options.iter().enumerate() {
+            let mut r = lay.options[i];
+            let hov = app.hover_anim.get(8+i).copied().unwrap_or(0.0);
+            r.left += (hov*4.0*s) as i32;
+            let sel = app.selected == i;
+            let bg = if sel { blend(a,(0,0,0),0.20) } else { blend((22,22,32),(0,0,0),0.35+hov*0.65) };
+            fill_round(hdc, r, sc(10.0), bg, Some(if sel { ac } else { rgb(48,48,64) }));
+            if sel { fill_rect(hdc, Rect{left:r.left,top:r.top+sc(8.0),right:r.left+sc(4.0),bottom:r.bottom-sc(8.0)}, ac); }
+            circle(hdc, r.left+sc(24.0), (r.top+r.bottom)/2, sc(8.0), if sel { ac } else { rgb(38,38,52) });
+            if sel { circle(hdc, r.left+sc(24.0), (r.top+r.bottom)/2, sc(3.0), rgb(255,255,255)); }
+            text(hdc, opt, Rect{left:r.left+sc(44.0),top:r.top,right:r.right-sc(12.0),bottom:r.bottom}, sc(15.0).max(11), if sel {700} else {400}, rgb(240,238,248), 0x0004|0x0020|0x8000);
         }
         if !app.info_line.is_empty() {
-            let y = app.options_top + app.options.len() as i32 * 42 + 4;
-            text(hdc, &app.info_line, Rect{left:50,top:y,right:w-48,bottom:y+22}, 13, 400, rgb(160,152,200), 0x0000 | 0x0020 | 0x8000);
+            text(hdc, &app.info_line, Rect{left:x,top:lay.info_y,right:x+cw,bottom:lay.info_y+sc(24.0)}, sc(13.0).max(10), 400, rgb(158,156,178), 0x0020|0x8000);
         }
-        // Botones (solidos, siempre visibles sobre negro)
-        for b in &app.buttons {
-            let hover = app.hover == Some(b.id) && !app.busy;
-            let press = app.pressed == Some(b.id);
-            let mut r = b.rect; if press { r.top += 1; r.bottom += 1; }
-            match b.kind {
+        // botones con elevación animada
+        for (i, btn) in app.buttons.iter().enumerate() {
+            let hov = app.hover_anim.get(i).copied().unwrap_or(0.0);
+            let mut r = lay.buttons[i];
+            r.top -= (hov*2.0*s) as i32; r.bottom -= (hov*2.0*s) as i32;
+            if app.pressed == Some(btn.id) { r.top += 1; r.bottom += 1; }
+            match btn.kind {
                 BtnKind::Primary => {
-                    let c = if hover { light(app.theme.accent_a) } else { app.theme.accent_a };
-                    fill_round(hdc, r, 14, rgb(c.0, c.1, c.2), None);
-                    text(hdc, &b.label, r, 19, 700, rgb(255,255,255), 0x0001 | 0x0004 | 0x0020);
+                    // degradado horizontal por franjas anchas (no línea a línea)
+                    let steps = 24; let bw = r.right-r.left;
+                    for k in 0..steps { let c = lerp(a, b, k as f32/(steps-1) as f32);
+                        let cc = if hov>0.0 { lerp(a, b, k as f32/(steps-1) as f32) } else { c };
+                        fill_rect(hdc, Rect{left:r.left+bw*k/steps,top:r.top,right:r.left+bw*(k+1)/steps+1,bottom:r.bottom}, cc); }
+                    // recorta esquinas con negro OLED
+                    for (cx,cy) in [(r.left,r.top),(r.right,r.top),(r.left,r.bottom),(r.right,r.bottom)] { circle(hdc,cx,cy,sc(7.0),rgb(0,0,0)); }
+                    let shine = ((now/14) % ((bw+220).max(1) as u64)) as i32 - 110;
+                    line(hdc, r.left+shine, r.bottom, r.left+shine+sc(46.0), r.top, blend((255,255,255),a,0.35), sc(10.0).max(4));
+                    for (cx,cy) in [(r.left,r.top),(r.right,r.top),(r.left,r.bottom),(r.right,r.bottom)] { circle(hdc,cx,cy,sc(7.0),rgb(0,0,0)); }
+                    text(hdc, &btn.label, r, sc(19.0).max(14), 750, rgb(255,255,255), 0x0001|0x0004|0x0020|0x8000);
                 }
-                BtnKind::Secondary => {
-                    fill_round(hdc, r, 14, if hover { rgb(30,26,52) } else { rgb(16,14,30) }, Some(rgb(110,92,200)));
-                    text(hdc, &b.label, r, 16, 600, rgb(238,234,255), 0x0001 | 0x0004 | 0x0020);
-                }
-                BtnKind::Danger => {
-                    fill_round(hdc, r, 14, if hover { rgb(64,16,28) } else { rgb(38,8,18) }, Some(rgb(220,90,110)));
-                    text(hdc, &b.label, r, 16, 600, rgb(255,205,215), 0x0001 | 0x0004 | 0x0020);
-                }
-                BtnKind::Ghost => {
-                    if hover { fill_round(hdc, r, 12, rgb(24,20,44), None); }
-                    text(hdc, &b.label, r, 15, 600, rgb(185,172,235), 0x0001 | 0x0004 | 0x0020);
-                }
+                BtnKind::Secondary => { fill_round(hdc, r, sc(12.0), blend((26,26,40),(0,0,0),0.45+hov*0.55), Some(blend(a,(0,0,0),0.55+hov*0.45)));
+                    text(hdc, &btn.label, r, sc(16.0).max(12), 600, rgb(238,236,248), 0x0001|0x0004|0x0020|0x8000); }
+                BtnKind::Danger => { fill_round(hdc, r, sc(12.0), blend((72,18,30),(0,0,0),0.45+hov*0.55), Some(rgb(220,90,110)));
+                    text(hdc, &btn.label, r, sc(16.0).max(12), 600, rgb(255,205,215), 0x0001|0x0004|0x0020|0x8000); }
+                BtnKind::Ghost => { if hov>0.02 { fill_round(hdc, r, sc(12.0), blend(a,(0,0,0),0.16*hov), None); }
+                    text(hdc, &btn.label, r, sc(15.0).max(12), 600, blend(a,(120,118,140),0.35+hov*0.65), 0x0001|0x0004|0x0020|0x8000); }
             }
         }
-        // Estado + progreso: zona limpia en negro antes de escribir
-        fill_rect(hdc, Rect{left:0,top:h-92,right:w,bottom:h-36}, rgb(0,0,0));
+        // estado + progreso animado con brillo viajero
+        let foot_h = sc(86.0);
         if !app.status.is_empty() {
-            text(hdc, &app.status, Rect{left:48,top:h-90,right:w-48,bottom:h-58}, 15, 600, rgb(210,255,220), 0x0001 | 0x0010);
+            text(hdc, &app.status, Rect{left:x,top:h-foot_h,right:x+cw,bottom:h-sc(52.0)}, sc(15.0).max(11), 600, rgb(205,245,218), 0x0001|0x0010);
         }
         if app.progress >= 0 {
-            let bar = Rect{left:48,top:h-52,right:w-48,bottom:h-42};
-            fill_round(hdc, bar, 5, rgb(28,24,48), None);
-            let fw = (bar.right - bar.left) * app.progress.min(100) / 100;
-            if fw > 12 { fill_round(hdc, Rect{right:bar.left+fw,..bar}, 5, rgb(app.theme.accent_a.0, app.theme.accent_a.1, app.theme.accent_a.2), None); }
+            let bar = Rect{left:x,top:h-sc(48.0),right:x+cw,bottom:h-sc(40.0)};
+            fill_round(hdc, bar, sc(4.0), rgb(26,26,38), None);
+            let fw = ((bar.right-bar.left) as f32 * app.shown_progress.clamp(0.0,100.0)/100.0) as i32;
+            if fw > 8 { fill_round(hdc, Rect{right:bar.left+fw,..bar}, sc(4.0), ac, None);
+                let pulse = bar.left + ((now/9) % (fw.max(1) as u64)) as i32;
+                circle(hdc, pulse, (bar.top+bar.bottom)/2, sc(3.0), rgb(255,255,255)); }
         }
-        text(hdc, &app.footer, Rect{left:48,top:h-32,right:w-48,bottom:h-8}, 12, 400, rgb(150,142,190), 0x0001);
+        text(hdc, &app.footer, Rect{left:x,top:h-sc(32.0),right:x+cw,bottom:h-sc(8.0)}, sc(12.0).max(9), 400, rgb(138,136,158), 0x0001|0x0020|0x8000);
         BitBlt(screen, 0, 0, w, h, mem, 0, 0, 0x00CC0020);
         SelectObject(mem, old_bmp); DeleteObject(bmp); DeleteDC(mem);
         EndPaint(hwnd, &ps);
@@ -289,15 +397,14 @@ fn paint(app: &App, hwnd: Hwnd) {
 fn light(c: (u8, u8, u8)) -> (u8, u8, u8) {
     let f = |x: u8| (x as u16 + 34).min(255) as u8; (f(c.0), f(c.1), f(c.2))
 }
-fn hit(app: &App, x: i32, y: i32) -> Option<usize> {
-    if let Some(b) = app.buttons.iter().find(|b| x >= b.rect.left && x < b.rect.right && y >= b.rect.top && y < b.rect.bottom) {
-        return Some(b.id);
-    }
-    for i in 0..app.options.len() {
-        let top = app.options_top + i as i32 * 42;
-        if x >= 48 && x < 10000 && y >= top && y < top + 36 { return Some(1000 + i); }
-    }
-    None
+fn hit(app: &App, hwnd: Hwnd, x: i32, y: i32) -> Option<usize> {
+    unsafe { let mut c = Rect::default(); GetClientRect(hwnd, &mut c);
+        let lay = layout(app, c.right, c.bottom);
+        for (i, r) in lay.buttons.iter().enumerate() {
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return Some(app.buttons[i].id); } }
+        for (i, r) in lay.options.iter().enumerate() {
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return Some(1000 + i); } }
+        None }
 }
 
 extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -307,10 +414,25 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
         let app = &mut *ptr;
         match msg {
             WM_PAINT => { paint(app, hwnd); 0 }
+            WM_SIZE => { InvalidateRect(hwnd, std::ptr::null(), 0); 0 }
+            WM_GETMINMAXINFO => { // mínimo usable en pantallas pequeñas
+                let info = lparam as *mut [i32; 10]; (*info)[6] = 520; (*info)[7] = 620; 0 }
+            WM_TIMER => {
+                let mut dirty = true; // animaciones suaves a ~30 fps
+                for i in 0..16 {
+                    let target = match app.hover { Some(id) if id < 1000 && app.buttons.get(i).map(|b| b.id) == Some(id) => 1.0,
+                        Some(id) if id >= 1000 && i == 8 + (id - 1000) => 1.0, _ => 0.0 };
+                    app.hover_anim[i] += (target - app.hover_anim[i]) * 0.28;
+                }
+                let goal = app.progress.max(0) as f32;
+                app.shown_progress += (goal - app.shown_progress) * 0.18;
+                if (goal - app.shown_progress).abs() < 0.4 { app.shown_progress = goal; }
+                if dirty { InvalidateRect(hwnd, std::ptr::null(), 0); }
+                0 }
             WM_DESTROY => { PostQuitMessage(0); 0 }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-                let hov = if app.busy { None } else { hit(app, x, y) };
+                let hov = if app.busy { None } else { hit(app, hwnd, x, y) };
                 if hov != app.hover {
                     app.hover = hov;
                     let mut tme = TrackMouseEvent { cb_size: std::mem::size_of::<TrackMouseEvent>() as u32, dw_flags: 2, hwnd_track: hwnd, dw_hover_time: 0 };
@@ -326,12 +448,12 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-                if !app.busy { app.pressed = hit(app, x, y); InvalidateRect(hwnd, std::ptr::null(), 0); }
+                if !app.busy { app.pressed = hit(app, hwnd, x, y); InvalidateRect(hwnd, std::ptr::null(), 0); }
                 0
             }
             WM_LBUTTONUP => {
                 let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-                let clicked = if app.busy { None } else { hit(app, x, y) };
+                let clicked = if app.busy { None } else { hit(app, hwnd, x, y) };
                 let was = app.pressed.take();
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 if let (Some(id), Some(p)) = (clicked, was) {
@@ -345,6 +467,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
 }
 
 pub fn run(mut app: App, window_title: &str, width: i32, height: i32) {
+    app.base_w = width; app.base_h = height;
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = wide("MoonInstallerWindow");
@@ -355,14 +478,22 @@ pub fn run(mut app: App, window_title: &str, width: i32, height: i32) {
             hbr_background: null_mut(), lpsz_menu_name: std::ptr::null(), lpsz_class_name: class.as_ptr(),
         };
         RegisterClassW(&wc);
-        let style: u32 = 0x00CF0000 & !0x00010000 & !0x00040000; // WS_OVERLAPPEDWINDOW sin maximizar ni redimensionar
+        let style: u32 = 0x00CF0000; // redimensionable + maximizar
         let mut r = Rect { left: 0, top: 0, right: width, bottom: height };
         AdjustWindowRectEx(&mut r, style, 0, 0);
-        let (ww, hh) = (r.right - r.left, r.bottom - r.top);
-        let x = (GetSystemMetrics(0) - ww) / 2;
-        let y = (GetSystemMetrics(1) - hh) / 2;
+        // Encaja en el área útil (sin barra de tareas) en cualquier pantalla/DPI
+        let mut work = Rect::default();
+        SystemParametersInfoW(0x0030, 0, &mut work as *mut Rect as *mut core::ffi::c_void, 0); // SPI_GETWORKAREA
+        if work.right <= work.left { work = Rect{left:0,top:0,right:GetSystemMetrics(0),bottom:GetSystemMetrics(1)}; }
+        let avail_w = ((work.right - work.left) as f32 * 0.94) as i32;
+        let avail_h = ((work.bottom - work.top) as f32 * 0.94) as i32;
+        let fit = ((avail_w as f32 / (r.right-r.left) as f32).min(avail_h as f32 / (r.bottom-r.top) as f32)).min(1.0);
+        let ww = ((r.right - r.left) as f32 * fit) as i32;
+        let hh = ((r.bottom - r.top) as f32 * fit) as i32;
+        let x = work.left + ((work.right - work.left) - ww) / 2;
+        let y = work.top + ((work.bottom - work.top) - hh) / 2;
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(window_title).as_ptr(), style, x, y, ww, hh, null_mut(), null_mut(), inst, null_mut());
-        app.hwnd = hwnd;
+        app.hwnd = hwnd; app.start_ms = GetTickCount64(); SetTimer(hwnd, 1, 33, 0);
         let boxed = Box::into_raw(Box::new(app));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, boxed as isize);
         ShowWindow(hwnd, 5); UpdateWindow(hwnd);
